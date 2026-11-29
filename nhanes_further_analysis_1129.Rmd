@@ -178,4 +178,104 @@ residualPlots(model)
 
 ```{r anova-type2}
 
-# Type 2 anova, tests each predictor as whole (one F-test pe
+# Type 2 anova, tests each predictor as whole (one F-test per variable)
+# adjusted for all other predictors 
+Anova(model, type = 2)
+
+# coefficient/forest plot
+tidy(model, conf.int = TRUE) %>%
+  filter(term != "(Intercept)") %>%
+  ggplot(aes(x = estimate, y = reorder(term, estimate))) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_pointrange(aes(xmin = conf.low, xmax = conf.high)) +
+  labs(x = "Change in log(glucose)", y = NULL)
+```
+
+### Analysis:
+Anova type 2 tests does each variable matter, after accounting for all the others. One results per variable, even if variable has multiple levels (such as smoking, activity levels, and alcohol consumption). F-value is a test statistic that tells youhow strong evidence is that the variable matters. 
+
+### Significant: 
+age, sex, BMI, HDL, triglycerides
+
+### Not Significant: 
+activity, alcohol, smoking, systolic blood pressure, LDL
+
+Among adults not diagnosed with diabetes, age, sex, BMI, HDL, and triglycerides are associated with fasting blood glucose levels. 
+
+### Forest Plot Interpretation: 
+Each row is one coefficient from the model. Each dot represents the estimate - the change in log(glucose) for a one-unit increase in that predictor (or for that group compared with baseline). Horizontal line represents a 95% confidence interval. The dashed vertical line at 0 means "no effect". This visualizes what predictors are significant after the anove type 2 test. Crossing 0 means not significant. 
+
+## 4.2 Anova nested model
+```{r anova-nested}
+# block 1: demographics
+m1 <- lm(log(glucose) ~ age10 + sex, data = d)
+
+# block 2: + body size and blood pressure
+m2 <- lm(log(glucose) ~ age10 + sex + bmi5 + sbp10, data = d)
+
+# block 3: + lipids
+m3 <- lm(log(glucose) ~ age10 + sex + bmi5 + sbp10 + hdl10 + ldl10 + log2tg, data = d)
+
+# block 4: + lifestyle (full model)
+m4 <- model
+
+# F-test comparing each block to the one before it
+anova(m1, m2, m3, m4)
+
+block_table <- tibble(
+  Model = factor(c("1: Demographics", "2: + Body size, BP",
+                   "3: + Lipids", "4: + Lifestyle"),
+                 levels = c("1: Demographics", "2: + Body size, BP",
+                            "3: + Lipids", "4: + Lifestyle")),
+  Adj_R2 = sapply(list(m1, m2, m3, m4), function(m) summary(m)$adj.r.squared)
+)
+
+# Bar chart showing how much variation is explained at each step (adjusted R-squared)
+ggplot(block_table, aes(x = Model, y = Adj_R2)) +
+  geom_col(fill = "steelblue") +
+  geom_text(aes(label = round(Adj_R2, 3)), vjust = -0.5) +
+  labs(x = NULL, y = "Adjusted R-squared")
+```
+
+### Analysis: 
+Anova table test whether each step's improvement is significant. According the the summary results, the addition of BMI and BP improves the fit, as well as the addition of the lipid variables (HDL, LDL, Triglycerides). There is insufficient evidence that life style factors (activity, smoking, alcohol) improves the models fit beyond demographics, body size, blood pressure, and lipids.
+
+### Bar Plot: 
+The bar plot shows how much variance is explained at each step. With only demographics in the model, only about 7% of the variation is explained. Adding BMI and BP increase R-squared to 0.125, about a 5 percentage point increase. Adding lipids then increases to 0.14, about 1.5 percentage point gain. 
+
+
+## 4.2 Anova nested model - lifestyle then biomarkers
+
+```{r anova-nested2}
+# block 1: demographics
+b1 <- lm(log(glucose) ~ age10 + sex, data = d)
+
+# block 2: lifestyle +activity, alcohol, smoking
+b2 <- lm(log(glucose) ~ age10 + sex + activity + alcohol + smoking, data = d)
+
+# block 3: +BMI, SBP
+b3 <- lm(log(glucose) ~ age10 + sex + activity + alcohol + smoking +
+           bmi5 + sbp10, data = d)
+
+# block 4: + lipids (full model)
+b4 <- model
+
+# F-test comparing each block to the one before it
+anova(b1, b2, b3, b4)
+
+block_table_b <- tibble(
+  Model = factor(c("1: Demographics", "2: + Lifestyle",
+                   "3: + Body size, BP", "4: + Lipids"),
+                 levels = c("1: Demographics", "2: + Lifestyle",
+                            "3: + Body size, BP", "4: + Lipids")),
+  Adj_R2 = sapply(list(b1, b2, b3, b4), function(m) summary(m)$adj.r.squared)
+)
+
+# Bar chart showing how much variation is explained at each step (adjusted R-squared)
+ggplot(block_table_b, aes(x = Model, y = Adj_R2)) +
+  geom_col(fill = "steelblue") +
+  geom_text(aes(label = round(Adj_R2, 3)), vjust = -0.5) +
+  labs(x = NULL, y = "Adjusted R-squared")
+```
+Adding BMI and SBP to demographics produces largest improvment in model fit (adjusted R-squared increases from 0.074 to 0.124 when added after lifestyle factors). There is insufficient evidence that lifestyle (smoking, alcohol, activity) improve fit of model (in either order of entry). 
+

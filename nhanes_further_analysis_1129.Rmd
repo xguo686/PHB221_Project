@@ -205,7 +205,7 @@ Among adults not diagnosed with diabetes, age, sex, BMI, HDL, and triglycerides 
 ### Forest Plot Interpretation: 
 Each row is one coefficient from the model. Each dot represents the estimate - the change in log(glucose) for a one-unit increase in that predictor (or for that group compared with baseline). Horizontal line represents a 95% confidence interval. The dashed vertical line at 0 means "no effect". This visualizes what predictors are significant after the anove type 2 test. Crossing 0 means not significant. 
 
-## 4.2 Anova nested model
+## 4.2.1 Anova nested model
 ```{r anova-nested}
 # block 1: demographics
 m1 <- lm(log(glucose) ~ age10 + sex, data = d)
@@ -244,7 +244,7 @@ Anova table test whether each step's improvement is significant. According the t
 The bar plot shows how much variance is explained at each step. With only demographics in the model, only about 7% of the variation is explained. Adding BMI and BP increase R-squared to 0.125, about a 5 percentage point increase. Adding lipids then increases to 0.14, about 1.5 percentage point gain. 
 
 
-## 4.2 Anova nested model - lifestyle then biomarkers
+## 4.2.2 Anova nested model - lifestyle then biomarkers
 
 ```{r anova-nested2}
 # block 1: demographics
@@ -278,4 +278,35 @@ ggplot(block_table_b, aes(x = Model, y = Adj_R2)) +
   labs(x = NULL, y = "Adjusted R-squared")
 ```
 Adding BMI and SBP to demographics produces largest improvment in model fit (adjusted R-squared increases from 0.074 to 0.124 when added after lifestyle factors). There is insufficient evidence that lifestyle (smoking, alcohol, activity) improve fit of model (in either order of entry). 
+
+## 4.3 Checking Multicollinearity
+
+```{r multicollinearity}
+# VIF = 1 no correlation with other predictors
+# VIF > 5 or 10 indicates multicollinearity 
+vif(model)
+
+```
+
+### Analysis: 
+Multicollinearity was assessed using generalized variance inflation factors (GVIF). All generalized VIF values well under conventional cutoff of 5 (all below 1.7), indicating no evidence of problematic multicollinearity. 
+
+## 4.4 Sensitivity Analyses 
+
+```{r sensitivity1}
+
+# sensitivity 1 - drop if glucose in diebetes range (126+)
+
+normal_gluc <- d %>% filter(glucose < 126)
+model_b <- update(model, data = normal_gluc)
+
+nrow(normal_gluc)
+summary(model_b)
+Anova(model_b, type = 2)
+
+```
+
+### Analysis
+After excluding participants with fasting glucose of 126 mg/dL or higher (n=82), the main associations (age, se, BMI, HDL, and triglycerides) remained unchanged. Estimates for alcohol and smoking moved closer to significance with individual coefficients falling below p = 0.05 (current smoking, alcohol within limts) but when type 2 ANOVA tests each variable as a whole, they remained non-significant (alcohol p = 0.078, smoking p = 0.114).
+
 

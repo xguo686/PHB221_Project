@@ -1,0 +1,781 @@
+---
+title: "Factors Associated with Fasting Blood Glucose Among US Adults Without Diagnosed
+  Diabetes (NHANES 2017-2018)"
+author: "Group 3: Sarah Alegre, Thomas Eapen, Grace Guo, Sanjana Menon"
+output: pdf_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE)
+```
+
+# 1. Question
+
+Among US adults aged 18 and older without diagnosed diabetes, which
+demographic, lifestyle and clinical factors are associated with fasting blood
+glucose?
+
+# 2. Data
+
+```{r packages}
+library(tidyverse)
+library(haven)
+library(broom)
+library(car)
+library(survey)
+library(lmtest)
+library(sandwich)
+```
+
+## 2.1 Load and merge the files
+
+```{r load}
+base <- "https://wwwn.cdc.gov/Nchs/Data/Nhanes/Public/2017/DataFiles/"
+dir.create("nhanes_data", showWarnings = FALSE)
+
+files <- list(
+  DEMO_J = c("SEQN", "RIAGENDR", "RIDAGEYR",
+           "RIDEXPRG", "SDMVPSU", "SDMVSTRA"),
+  GLU_J    = c("SEQN", "LBXGLU", "WTSAF2YR"),
+  BMX_J    = c("SEQN", "BMXBMI"),
+  BPX_J    = c("SEQN", "BPXSY1", "BPXSY2", "BPXSY3"),
+  HDL_J    = c("SEQN", "LBDHDD"),
+  TRIGLY_J = c("SEQN", "LBXTR", "LBDLDL"),
+  DIQ_J    = c("SEQN", "DIQ010", "DIQ050", "DIQ070"),
+  PAQ_J    = c("SEQN", "PAQ605", "PAQ610", "PAD615", "PAQ620", "PAQ625",
+               "PAD630", "PAQ635", "PAQ640", "PAD645", "PAQ650", "PAQ655",
+               "PAD660", "PAQ665", "PAQ670", "PAD675"),
+  ALQ_J    = c("SEQN", "ALQ111", "ALQ121", "ALQ130"),
+  SMQ_J    = c("SEQN", "SMQ020", "SMQ040")
+)
+
+# keeping the columns only needed
+read_nhanes <- function(name, cols) {
+  path <- file.path("nhanes_data", paste0(name, ".XPT"))
+  if (!file.exists(path)) {
+    download.file(paste0(base, name, ".XPT"), path, mode = "wb")
+  }
+  read_xpt(path) %>% select(all_of(cols))
+}
+
+tables <- imap(files, ~ read_nhanes(.y, .x))
+nhanes <- reduce(tables, left_join, by = "SEQN")
+nrow(nhanes)
+```
+
+## 2.2 Create the variables
+
+```{r variables}
+# minutes per week of one activity
+week_min <- function(yn, days, mins) 
+  {case_when(yn == 2 ~ 0, yn == 1 & days %in% 1:7 & mins < 7777 ~ days * mins,
+            TRUE ~ NA_real_)}
+
+dat <- nhanes %>%
+mutate(
+    glucose = LBXGLU,
+    age = RIDAGEYR,
+    bmi = BMXBMI,
+    sex = factor(RIAGENDR, levels = c(1, 2), labels = c("Male", "Female")),
+
+# average of the systolic blood pressure
+sbp = rowMeans(cbind(BPXSY1, BPXSY2, BPXSY3), na.rm = TRUE),
+sbp = ifelse(is.nan(sbp), NA, sbp),
+
+# physical activity: weekly minutes, vigorous counts double
+    vig = week_min(PAQ605, PAQ610, PAD615) + week_min(PAQ650, PAQ655, PAD660),
+    mod = week_min(PAQ620, PAQ625, PAD630) + week_min(PAQ635, PAQ640, PAD645) +
+          week_min(PAQ665, PAQ670, PAD675),
+    minutes = mod + 2 * vig,
+    activity = case_when(minutes >= 150 ~ "Meets guideline",
+                         minutes > 0 ~ "Some activity",
+                         minutes == 0 ~ "Inactive"),
+    activity = factor(activity, levels = c("Meets guideline",
+                                           "Some activity", "Inactive")),
+
+# alcohol: drinks per drinking day (limit: men 2, women 1)
+    alcohol = case_when(
+      ALQ111 %in% 2 | ALQ121 %in% 0 ~ "None in past year",
+      ALQ121 %in% c(77, 99) | ALQ130 %in% c(777, 999) |
+        is.na(ALQ130) ~ NA_character_,
+      (RIAGENDR == 1 & ALQ130 <= 2) | (RIAGENDR == 2 & ALQ130 <= 1) ~
+        "Within limits",
+      TRUE ~ "Above limits"),
+    alcohol = factor(alcohol, levels = c("None in past year",
+                                         "Within limits", "Above limits")),
+
+    smoking = case_when(SMQ020 == 2 ~ "Never",
+                        SMQ020 == 1 & SMQ040 == 3 ~ "Former",
+                        SMQ020 == 1 & SMQ040 %in% c(1, 2) ~ "Current"),
+    smoking = factor(smoking, levels = c("Never", "Former", "Current")),
+
+# glucose ranges
+    glucose_range = cut(glucose, breaks = c(-Inf, 100, 126, Inf), right = FALSE,
+                        labels = c("Normal", "Prediabetes", "Diabetes range")),
+
+# rescaled so one unit is easier to explain
+    age10 = age / 10,           # per 10 years
+    bmi5 = bmi / 5,             # per 5 BMI units
+    sbp10 = sbp / 10,           # per 10 mmHg
+    hdl10 = LBDHDD / 10,        # per 10 mg/dL
+    ldl10 = LBDLDL / 10,        # per 10 mg/dL
+    log2tg = log2(LBXTR),       # triglycerides, +1 means doubled
+
+# used only to exclude people
+    pregnancy = case_when(RIDEXPRG %in% 1 ~ "Pregnant",
+                          RIDEXPRG %in% 3 ~ "Cannot tell",
+                          TRUE ~ "OK"),
+    diabetes = as.integer(DIQ010 %in% 1 | DIQ050 %in% 1 | DIQ070 %in% 1)
+  )
+```
+
+## 2.3 Choose who is in the study
+
+```{r sample}
+s1 <- dat %>% filter(!is.na(glucose), WTSAF2YR > 0)    # fasted glucose measured
+s2 <- s1 %>% filter(age >= 18)                         # adults
+s3 <- s2 %>% filter(pregnancy == "OK")                 # not pregnant
+s4 <- s3 %>% filter(diabetes == 0)                     # no diagnosed diabetes
+
+vars <- c("glucose", "age10", "sex", "activity", "alcohol", "smoking",
+          "bmi5", "sbp10", "hdl10", "ldl10", "log2tg")
+d <- s4 %>% drop_na(all_of(vars))                      # no missing values
+
+flow <- tibble(
+  Step = c("All participants", "Fasted, glucose measured", "Adults 18+",
+           "Not pregnant", "No diagnosed diabetes", "No missing data"),
+  N = c(nrow(nhanes), nrow(s1), nrow(s2), nrow(s3), nrow(s4), nrow(d)))
+knitr::kable(flow)
+```
+
+- Removed pregnant women because pregnancy lowers fasting glucose and raises
+triglycerides.
+- Removed people with diagnosed diabetes because their medication can change glucose.
+
+# 3. Results
+
+## 3.1 Fasting glucose in our sample
+
+```{r glucose}
+ggplot(d, aes(glucose)) +
+  geom_histogram(bins = 40, fill = "steelblue", colour = "white") +
+  labs(x = "Fasting glucose (mg/dL)", y = "Number of people")
+
+d %>% count(glucose_range) %>% mutate(percent = round(100 * n / sum(n), 1))
+```
+- glucose is skewed hence modelled using log(glucose).
+
+## 3.2 The model
+
+```{r model}
+model <- lm(log(glucose) ~ age10 + sex + activity + alcohol +
+              smoking + bmi5 + sbp10 + hdl10 + ldl10 + log2tg, data = d)
+
+summary(model)
+residualPlots(model)
+```
+
+
+# 4. Further Analysis
+
+## 4.1 Anova type 2
+
+```{r anova-type2}
+
+# Type 2 anova, tests each predictor as whole (one F-test per variable)
+# adjusted for all other predictors 
+Anova(model, type = 2)
+
+# coefficient/forest plot
+tidy(model, conf.int = TRUE) %>%
+  filter(term != "(Intercept)") %>%
+  ggplot(aes(x = estimate, y = reorder(term, estimate))) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_pointrange(aes(xmin = conf.low, xmax = conf.high)) +
+  labs(x = "Change in log(glucose)", y = NULL)
+```
+
+### Analysis:
+Anova type 2 tests does each variable matter, after accounting for all the others. One results per variable, even if variable has multiple levels (such as smoking, activity levels, and alcohol consumption). F-value is a test statistic that tells youhow strong evidence is that the variable matters. 
+
+### Significant: 
+age, sex, BMI, HDL, triglycerides
+
+### Not Significant: 
+activity, alcohol, smoking, systolic blood pressure, LDL
+
+Among adults not diagnosed with diabetes, age, sex, BMI, HDL, and triglycerides are associated with fasting blood glucose levels. 
+
+### Forest Plot Interpretation: 
+Each row is one coefficient from the model. Each dot represents the estimate - the change in log(glucose) for a one-unit increase in that predictor (or for that group compared with baseline). Horizontal line represents a 95% confidence interval. The dashed vertical line at 0 means "no effect". This visualizes what predictors are significant after the anove type 2 test. Crossing 0 means not significant. 
+
+## 4.2.1 Anova nested model
+```{r anova-nested}
+# block 1: demographics
+m1 <- lm(log(glucose) ~ age10 + sex, data = d)
+
+# block 2: + body size and blood pressure
+m2 <- lm(log(glucose) ~ age10 + sex + bmi5 + sbp10, data = d)
+
+# block 3: + lipids
+m3 <- lm(log(glucose) ~ age10 + sex + bmi5 + sbp10 + hdl10 + ldl10 + log2tg, data = d)
+
+# block 4: + lifestyle (full model)
+m4 <- model
+
+# F-test comparing each block to the one before it
+anova(m1, m2, m3, m4)
+
+block_table <- tibble(
+  Model = factor(c("1: Demographics", "2: + Body size, BP",
+                   "3: + Lipids", "4: + Lifestyle"),
+                 levels = c("1: Demographics", "2: + Body size, BP",
+                            "3: + Lipids", "4: + Lifestyle")),
+  Adj_R2 = sapply(list(m1, m2, m3, m4), function(m) summary(m)$adj.r.squared)
+)
+
+# Bar chart showing how much variation is explained at each step (adjusted R-squared)
+ggplot(block_table, aes(x = Model, y = Adj_R2)) +
+  geom_col(fill = "steelblue") +
+  geom_text(aes(label = round(Adj_R2, 3)), vjust = -0.5) +
+  labs(x = NULL, y = "Adjusted R-squared")
+```
+
+### Analysis: 
+Anova table test whether each step's improvement is significant. According the the summary results, the addition of BMI and BP improves the fit, as well as the addition of the lipid variables (HDL, LDL, Triglycerides). There is insufficient evidence that life style factors (activity, smoking, alcohol) improves the models fit beyond demographics, body size, blood pressure, and lipids.
+
+### Bar Plot: 
+The bar plot shows how much variance is explained at each step. With only demographics in the model, only about 7% of the variation is explained. Adding BMI and BP increase R-squared to 0.125, about a 5 percentage point increase. Adding lipids then increases to 0.14, about 1.5 percentage point gain. 
+
+
+## 4.2.2 Anova nested model - lifestyle then biomarkers
+
+```{r anova-nested2}
+# block 1: demographics
+b1 <- lm(log(glucose) ~ age10 + sex, data = d)
+
+# block 2: lifestyle +activity, alcohol, smoking
+b2 <- lm(log(glucose) ~ age10 + sex + activity + alcohol + smoking, data = d)
+
+# block 3: +BMI, SBP
+b3 <- lm(log(glucose) ~ age10 + sex + activity + alcohol + smoking +
+           bmi5 + sbp10, data = d)
+
+# block 4: + lipids (full model)
+b4 <- model
+
+# F-test comparing each block to the one before it
+anova(b1, b2, b3, b4)
+
+block_table_b <- tibble(
+  Model = factor(c("1: Demographics", "2: + Lifestyle",
+                   "3: + Body size, BP", "4: + Lipids"),
+                 levels = c("1: Demographics", "2: + Lifestyle",
+                            "3: + Body size, BP", "4: + Lipids")),
+  Adj_R2 = sapply(list(b1, b2, b3, b4), function(m) summary(m)$adj.r.squared)
+)
+
+# Bar chart showing how much variation is explained at each step (adjusted R-squared)
+ggplot(block_table_b, aes(x = Model, y = Adj_R2)) +
+  geom_col(fill = "steelblue") +
+  geom_text(aes(label = round(Adj_R2, 3)), vjust = -0.5) +
+  labs(x = NULL, y = "Adjusted R-squared")
+```
+Adding BMI and SBP to demographics produces largest improvment in model fit (adjusted R-squared increases from 0.074 to 0.124 when added after lifestyle factors). There is insufficient evidence that lifestyle (smoking, alcohol, activity) improve fit of model (in either order of entry). 
+
+## 4.3 Checking Multicollinearity
+
+```{r multicollinearity}
+# VIF = 1 no correlation with other predictors
+# VIF > 5 or 10 indicates multicollinearity 
+vif(model)
+
+```
+
+### Analysis: 
+Multicollinearity was assessed using generalized variance inflation factors (GVIF). All generalized VIF values well under conventional cutoff of 5 (all below 1.7), indicating no evidence of problematic multicollinearity. 
+
+## 4.4 Sensitivity Analyses 
+
+```{r sensitivity1}
+
+# sensitivity 1 - drop if glucose in diebetes range (126+)
+
+normal_gluc <- d %>% filter(glucose < 126)
+model_b <- update(model, data = normal_gluc)
+
+nrow(normal_gluc)
+summary(model_b)
+Anova(model_b, type = 2)
+
+```
+
+### Analysis
+After excluding participants with fasting glucose of 126 mg/dL or higher (n=82), the main associations (age, se, BMI, HDL, and triglycerides) remained unchanged. Estimates for alcohol and smoking moved closer to significance with individual coefficients falling below p = 0.05 (current smoking, alcohol within limts) but when type 2 ANOVA tests each variable as a whole, they remained non-significant (alcohol p = 0.078, smoking p = 0.114).
+
+## 5.1 NHANES Survey Sampling Strategy
+To account for literature, the CDC recommends using the fasting subsample weights and the corresponding strata and primary sampling unit variables when analyzing fasting glucose data
+
+```{r weighted model}
+# Verify that the survey variables exist
+stopifnot(
+  all(c("SDMVPSU", "SDMVSTRA", "WTSAF2YR")
+      %in% names(dat))
+)
+
+# Construct the fasting subsample survey design
+design <- svydesign(
+  ids = ~SDMVPSU,
+  strata = ~SDMVSTRA,
+  weights = ~WTSAF2YR,
+  nest = TRUE,
+  data = dat %>%
+    filter(!is.na(WTSAF2YR), WTSAF2YR > 0)
+)
+
+# Restrict to the analytical subpopulation
+design_adults <- subset(
+  design,
+  age >= 18 &
+  pregnancy == "OK" &
+  diabetes == 0 &
+  complete.cases(
+    glucose, age10, sex, activity, alcohol,
+    smoking, bmi5, sbp10, hdl10, ldl10, log2tg
+  )
+)
+
+# Verify the analytical sample size
+nrow(design_adults$variables)
+
+# Survey design degrees of freedom
+degf(design_adults)
+
+weighted_glucose <- svymean(
+  ~glucose_range,
+  design_adults
+)
+
+weighted_glucose
+
+confint(weighted_glucose)
+
+weighted_table <- tibble(
+  Category = levels(d$glucose_range),
+  Unweighted_pct = as.numeric(
+    prop.table(table(d$glucose_range))
+  ) * 100,
+  Weighted_pct = as.numeric(
+    coef(weighted_glucose)
+  ) * 100,
+  CI_lower = confint(weighted_glucose)[, 1] * 100,
+  CI_upper = confint(weighted_glucose)[, 2] * 100
+)
+
+knitr::kable(weighted_table, digits = 2)
+```
+
+## 5.2 Survey-weighted Regression
+```{r model2}
+model_weighted <- svyglm(
+  formula(model),
+  design = design_adults
+)
+
+summary(model_weighted)
+
+# Compare weighted and unweighted regression coefficients
+comparison <- tidy(model, conf.int = TRUE) %>%
+  select(term, estimate, std.error, p.value) %>%
+  left_join(
+    tidy(model_weighted, conf.int = TRUE) %>%
+      select(term, estimate, std.error, p.value),
+    by = "term",
+    suffix = c("_OLS", "_Survey")
+  )
+
+knitr::kable(comparison, digits = 5)
+
+bind_rows(
+  tidy(model, conf.int = TRUE) %>%
+    mutate(Model = "OLS"),
+  tidy(model_weighted, conf.int = TRUE) %>%
+    mutate(Model = "Survey weighted")
+) %>%
+  filter(term != "(Intercept)") %>%
+  ggplot(aes(x = estimate, y = term, color = Model)) +
+  geom_vline(xintercept = 0, linetype = "dashed") +
+  geom_pointrange(
+    aes(xmin = conf.low, xmax = conf.high),
+    position = position_dodge(width = 0.6)
+  ) +
+  labs(
+    x = "Change in log(glucose)",
+    y = NULL,
+    title = "Unweighted vs. survey-weighted regression"
+  ) +
+  theme_minimal()
+```
+
+## 5.3 Reduced Regression Models
+```{r reduced models}
+# Reduced Model
+model_reduced <- m3
+
+summary(model_reduced)
+
+# Simple Model
+model_simple <- lm(
+  log(glucose) ~ age10 + sex + bmi5 + hdl10 + log2tg,
+  data = d
+)
+
+summary(model_simple)
+
+Anova(model_simple, type = 2)
+
+# Compare models
+anova(model_simple, model_reduced, model)
+
+```
+
+## 5.4 Non-linear models
+```{r non-linear models}
+# Quadratic model
+model_nonlinear <- update(
+  model,
+  . ~ . + I((sbp10 - 12)^2) +
+          I((hdl10 - 5)^2)
+)
+
+summary(model_nonlinear)
+
+anova(model, model_nonlinear)
+
+# Survey-weighted non-linear model
+model_weighted_nonlinear <- update(
+  model_weighted,
+  . ~ . + I((sbp10 - 12)^2) +
+          I((hdl10 - 5)^2)
+)
+
+summary(model_weighted_nonlinear)
+
+regTermTest(
+  model_weighted_nonlinear,
+  ~ I((sbp10 - 12)^2) + I((hdl10 - 5)^2),
+  method = "Wald"
+)
+```
+
+## 5.5 Additional Diagnostics
+```{r observations}
+# Test for Homoscedasticity
+bptest(model)
+
+bptest(model_simple) # p-value below 0.05, evidence against homoscedasticity
+bptest(model_nonlinear)
+
+coeftest(
+  model_simple,
+  vcov. = vcovHC(model_simple, type = "HC3")
+)
+
+# Diagnostic Plots
+par(mfrow = c(2, 2))
+plot(model)
+par(mfrow = c(1, 1))
+
+par(mfrow = c(2, 2))
+plot(model_nonlinear)
+par(mfrow = c(1, 1))
+
+cook <- cooks.distance(model)
+
+plot(
+  cook,
+  type = "h",
+  ylab = "Cook's distance",
+  main = "Influential observations"
+)
+
+abline(
+  h = 4 / nrow(d),
+  col = "red",
+  lty = 2
+)
+
+sum(cook > 4 / nrow(d))
+```
+
+## 6.1 Test-train Split
+```{r test-train split}
+# 80-20 test-train split
+# Stratify by glucose_level
+set.seed(39)
+
+train <- d %>%
+  group_by(glucose_range) %>%
+  slice_sample(prop = 0.80) %>%
+  ungroup()
+
+test <- d %>%
+  anti_join(train, by = "SEQN")
+
+# Verify the split
+nrow(train)
+nrow(test)
+
+# Verify that no participants overlap
+stopifnot(
+  length(intersect(train$SEQN, test$SEQN)) == 0
+)
+
+# Compare glucose category distributions
+prop.table(table(train$glucose_range))
+prop.table(table(test$glucose_range))
+```
+
+## 6.2 Train Regression Models
+```{r training}
+train_models <- list(
+
+  Baseline = lm(
+    log(glucose) ~ 1,
+    data = train
+  ),
+
+  Demographics = lm(
+    log(glucose) ~ age10 + sex,
+    data = train
+  ),
+
+  Full = lm(
+    formula(model),
+    data = train
+  ),
+
+  Reduced = lm(
+    formula(model_reduced),
+    data = train
+  ),
+
+  Parsimonious = lm(
+    formula(model_simple),
+    data = train
+  ),
+
+  Nonlinear = lm(
+    formula(model_nonlinear),
+    data = train
+  )
+)
+```
+
+## 6.3 Evaluate Performance
+
+```{r performance metrics}
+evaluate_model <- function(fit, test_data) {
+
+  pred_log <- predict(
+    fit,
+    newdata = test_data
+  )
+
+  # Duan's smearing correction
+  smear <- mean(exp(residuals(fit)))
+
+  # Convert predictions back to mg/dL
+  pred <- exp(pred_log) * smear
+
+  actual <- test_data$glucose
+
+  tibble(
+    RMSE = sqrt(mean((actual - pred)^2)),
+
+    MAE = mean(abs(actual - pred)),
+
+    R2 = 1 - sum((actual - pred)^2) /
+      sum((actual - mean(actual))^2),
+
+    Bias = mean(pred - actual)
+  )
+}
+
+# Generate performance comparison table
+test_results <- imap_dfr(
+  train_models,
+  ~ evaluate_model(.x, test) %>%
+    mutate(Model = .y)
+) %>%
+  select(Model, everything()) %>%
+  arrange(RMSE)
+
+knitr::kable(test_results, digits = 4)
+```
+
+## 6.4 K-fold Cross-Validation
+```{r k-fold cv}
+#Use 10 folds
+set.seed(39)
+
+K <- 10
+
+cv_data <- train %>%
+  group_by(glucose_range) %>%
+  mutate(
+    fold = sample(
+      rep(1:K, length.out = n())
+    )
+  ) %>%
+  ungroup()
+
+# Define CV function
+cross_validate <- function(form, data, K = 10) {
+
+  map_dfr(seq_len(K), function(k) {
+
+    train_fold <- data %>%
+      filter(fold != k)
+
+    valid_fold <- data %>%
+      filter(fold == k)
+
+    fit <- lm(form, data = train_fold)
+
+    evaluate_model(fit, valid_fold) %>%
+      mutate(Fold = k)
+  })
+}
+
+# Perform CV on all models
+cv_results <- imap_dfr(
+  train_models,
+  ~ cross_validate(
+    formula(.x),
+    cv_data,
+    K = 10
+  ) %>%
+    mutate(Model = .y)
+)
+
+# Summarize results
+cv_summary <- cv_results %>%
+  group_by(Model) %>%
+  summarise(
+    Mean_RMSE = mean(RMSE),
+    SD_RMSE = sd(RMSE),
+    Mean_MAE = mean(MAE),
+    Mean_R2 = mean(R2),
+    Mean_Bias = mean(Bias),
+    .groups = "drop"
+  ) %>%
+  arrange(Mean_RMSE)
+
+knitr::kable(cv_summary, digits = 4)
+```
+
+## 6.5 Observed vs. Predicted Glucose
+```{r residuals}
+# Select the model with lowest CV RMSE
+best_name <- cv_summary$Model[1]
+
+best_model <- train_models[[best_name]]
+
+# Smearing correction estimated on training data
+smear <- mean(exp(residuals(best_model)))
+
+test_predictions <- test %>%
+  mutate(
+    predicted = exp(
+      predict(best_model, newdata = test)
+    ) * smear,
+
+    error = predicted - glucose
+  )
+
+ggplot(
+  test_predictions,
+  aes(
+    x = glucose,
+    y = predicted,
+    color = glucose_range
+  )
+) +
+  geom_point(alpha = 0.6) +
+  geom_abline(
+    intercept = 0,
+    slope = 1,
+    linetype = "dashed"
+  ) +
+  coord_equal() +
+  labs(
+    x = "Observed glucose (mg/dL)",
+    y = "Predicted glucose (mg/dL)",
+    title = paste("Observed vs. predicted:", best_name),
+    color = "Glucose category"
+  ) +
+  theme_minimal()
+```
+
+## 6.6 Performance by Glucose group
+```{r performance}
+test_predictions %>%
+  group_by(glucose_range) %>%
+  summarise(
+    N = n(),
+    Mean_observed = mean(glucose),
+    Mean_predicted = mean(predicted),
+    RMSE = sqrt(mean(error^2)),
+    MAE = mean(abs(error)),
+    Bias = mean(error),
+    .groups = "drop"
+  ) %>%
+  knitr::kable(digits = 3)
+```
+
+## 7.1 Logistic Regression
+```{r logistic}
+# Fit logistic regression model
+model_logistic <- glm(
+  I(glucose >= 126) ~
+    age10 + sex + bmi5 + hdl10 + log2tg,
+  family = binomial,
+  data = train
+)
+
+summary(model_logistic)
+
+# Calculate odds ratios
+tidy(
+  model_logistic,
+  exponentiate = TRUE,
+  conf.int = TRUE
+) %>%
+  knitr::kable(digits = 4)
+
+# Generate ROC and AUC curves
+library(pROC)
+
+prob <- predict(
+  model_logistic,
+  newdata = test,
+  type = "response"
+)
+
+roc_obj <- roc(
+  response = test$glucose >= 126,
+  predictor = prob,
+  levels = c(FALSE, TRUE),
+  direction = "<"
+)
+
+plot(
+  roc_obj,
+  col = "steelblue",
+  lwd = 2,
+  main = "ROC curve for diabetes-range glucose"
+)
+
+auc(roc_obj)
+```

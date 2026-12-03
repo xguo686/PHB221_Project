@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#f9f8f2">
+    <title>Glucose Study | PHB 221 · Group 3</title>
+    <link rel="stylesheet" href="styles.css">
+    <script src="script.js" defer></script>
+  </head>
+  <body>
+    <a href="#content" class="skip">Skip to content</a>
+    <header class="mast">
+      <div class="wrap">
+        <a class="brand" href="#sample" aria-label="Glucose Study home">
+          <svg aria-hidden="true" class="mark" fill="none" viewBox="0 0 28 28">
+            <path d="M4 24V11M10 24V5M16 24V13M22 24V8" stroke="currentColor" stroke-width="2.3"></path>
+            <circle cx="4" cy="10" r="2.3" fill="currentColor"></circle>
+            <circle cx="10" cy="4" r="2.3" fill="currentColor"></circle>
+            <circle cx="16" cy="12" r="2.3" fill="currentColor"></circle>
+            <circle cx="22" cy="7" r="2.3" fill="currentColor"></circle>
+          </svg>
+          <strong>Glucose Study</strong>
+          <small>PHB 221 / GROUP 3</small>
+        </a>
+        <nav aria-label="Study sections">
+          <a href="#sample" aria-current="page">Sample</a>
+          <a href="#associations">Associations</a>
+          <a href="#prediction">Prediction</a>
+        </nav>
+      </div>
+    </header>
+    <main id="content" class="wrap" tabindex="-1">
+      <section id="sample" aria-labelledby="h-sample">
+        <div class="overview">
+          <div class="intro">
+            <span class="rule"></span>
+            <p class="eyebrow">NHANES, 2017-2018</p>
+            <h1 id="h-sample" tabindex="-1">Sample Selection</h1>
+            <p class="sub">Data from 10 NHANES files (tables), joined on SEQN (participant ID)</p>
+            <a class="btn" href="#associations">Explore associations</a>
+            <div class="emphasis" aria-live="polite" aria-atomic="true">
+              <p class="eyebrow" id="sel-step"></p>
+              <p class="big" id="sel-n"></p>
+              <p id="sel-explain"></p>
+              <p class="delta" id="sel-delta"></p>
+            </div>
+          </div>
+          <div class="panel panelpad">
+            <h2>Follow the sample</h2>
+            <p class="fine">Select a step to see who was kept.</p>
+            <div class="rows" id="steps" role="group" aria-label="Inclusion steps"></div>
+            <p class="note">Counts represent participants in this survey cycle. The final sample has complete data on fasting glucose and all 10 candidate predictors.</p>
+          </div>
+        </div>
+      </section>
+      <section id="associations" aria-labelledby="h-assoc" hidden>
+        <div class="sectionhead">
+          <span class="rule"></span>
+          <p class="eyebrow">Regression results with 1,681 adults</p>
+          <h1 id="h-assoc" tabindex="-1">Which factors are associated with fasting blood glucose?</h1>
+          <p class="sub">Choose a model, then select a factor to interpret its adjusted association.</p>
+        </div>
+        <div class="controls" id="methods" role="group" aria-label="Estimation method">
+          <button type="button" class="pill" data-fit="ols" aria-pressed="true">OLS</button>
+          <button type="button" class="pill" data-fit="survey" aria-pressed="false">Survey-weighted</button>
+        </div>
+        <div class="work">
+          <div class="panel chartpanel">
+            <div class="rowhead">
+              <h2>Adjusted associations</h2>
+              <span class="small">Change in geometric mean</span>
+            </div>
+            <div class="coefrows" id="coefs" role="group" aria-label="Select a factor or contrast"></div>
+            <div class="axisrow" aria-hidden="true">
+              <span></span>
+              <span class="axis">
+                <span>−8%</span>
+                <span>0</span>
+                <span>+8%</span>
+              </span>
+              <span></span>
+            </div>
+            <p id="plot-info" class="fine"></p>
+            <button id="more-terms" class="notechip" type="button" aria-expanded="false" aria-controls="coefs">Show all 13 contrasts</button>
+          </div>
+          <aside class="panel panelpad tint" aria-live="polite" aria-atomic="true">
+            <p class="eyebrow">Reading the estimate</p>
+            <h2 id="factor"></h2>
+            <p class="stat" id="effect"></p>
+            <p id="interpret"></p>
+            <p id="interval" class="note"></p>
+          </aside>
+        </div>
+        <p class="sectionfoot">
+          <a href="#prediction">See how well the model predicted glucose</a>
+        </p>
+      </section>
+      <section id="prediction" aria-labelledby="h-pred" hidden>
+        <div class="sectionhead">
+          <span class="rule"></span>
+          <p class="eyebrow">Exploratory test set · 338 adults</p>
+          <h1 id="h-pred" tabindex="-1">Where did the model miss?</h1>
+          <p class="sub">Compare measured and predicted fasting glucose for the five-predictor model. Choose a range based on the measured value.</p>
+        </div>
+        <div id="ranges" class="controls" role="group" aria-label="Measured glucose range, milligrams per deciliter"></div>
+        <div class="work">
+          <div class="panel chartpanel">
+            <div class="rowhead">
+              <h2>Observed vs. predicted</h2>
+              <span class="small">Group means · mg/dL</span>
+            </div>
+            <div class="legend">
+              <span>
+                <i class="swatch" aria-hidden="true"></i>Observed mean</span>
+              <span>
+                <i class="diamond" aria-hidden="true"></i>Predicted mean</span>
+            </div>
+            <div id="meanrows" role="group" aria-label="Measured glucose groups"></div>
+            <div class="gaxis" aria-hidden="true">
+              <span></span>
+              <span class="axis">
+                <i class="tick-90">90</i>
+                <i class="tick-110">110</i>
+                <i class="tick-130">130</i>
+                <i class="tick-150">150</i>
+              </span>
+            </div>
+            <p class="note">Each pair represents a group, not an individual. A longer connecting line means a larger difference between the two averages.</p>
+            <details class="comparison">
+              <summary>Compare model errors</summary>
+              <div class="tablebox">
+                <table>
+                  <caption>Errors in mg/dL. Smaller values indicate lower error.</caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">Model</th>
+                      <th scope="col">Mean CV RMSE</th>
+                      <th scope="col">Test RMSE</th>
+                      <th scope="col">Test MAE</th>
+                    </tr>
+                  </thead>
+                  <tbody id="model-data"></tbody>
+                </table>
+              </div>
+              <p>CV is 10-fold cross-validation in the training set. Candidate model forms were explored before the split, so treat these comparisons as exploratory.</p>
+            </details>
+          </div>
+          <aside class="panel panelpad shortfall" aria-live="polite" aria-atomic="true">
+            <p class="eyebrow" id="g-eyebrow"></p>
+            <h2>Prediction error</h2>
+            <p class="stat" id="g-bias"></p>
+            <p id="g-desc"></p>
+            <dl class="stats">
+              <div>
+                <dt>Observed mean</dt>
+                <dd id="g-obs"></dd>
+              </div>
+              <div>
+                <dt>Predicted mean</dt>
+                <dd id="g-pred"></dd>
+              </div>
+              <div>
+                <dt>RMSE</dt>
+                <dd id="g-rmse"></dd>
+              </div>
+            </dl>
+            <p class="note" id="g-note"></p>
+          </aside>
+        </div>
+        <p class="fine">Ranges refer to one measured fasting glucose value, not to a clinical diagnosis.</p>
+      </section>
+      <noscript>
+        <p>This three-screen sketch needs JavaScript for the model and sample controls.</p>
+      </noscript>
+    </main>
+    <footer class="foot wrap">
+      <span>Source: <a href=https://github.com/xguo686/PHB221_Project.git> Code Base</a></span>
+      <span>PHB 221 / Group 3</span>
+    </footer>
+  </body>
+</html>
